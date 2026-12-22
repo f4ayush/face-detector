@@ -1,0 +1,86 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ImageStatus {
+  UPLOADED
+  PROCESSING
+  ACCEPTED
+  REJECTED
+  FAILED
+}
+
+enum RejectionReason {
+  INVALID_FORMAT
+  TOO_SMALL
+  LOW_RESOLUTION
+  BLURRY
+  NO_FACE
+  FACE_TOO_SMALL
+  MULTIPLE_FACES
+  TOO_SIMILAR
+}
+
+/// A "photo set": one upload session from one browser. Similarity is scoped to a batch.
+model Batch {
+  id        String   @id @default(uuid()) @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  images    Image[]
+
+  @@map("batches")
+}
+
+model Image {
+  id      String @id @default(uuid()) @db.Uuid
+  batchId String @map("batch_id") @db.Uuid
+  batch   Batch  @relation(fields: [batchId], references: [id], onDelete: Cascade)
+
+  status ImageStatus @default(UPLOADED)
+
+  // What the client sent (display only; never used to build storage keys or paths)
+  originalFilename  String @map("original_filename") @db.VarChar(255)
+  originalMime      String @map("original_mime") @db.VarChar(100)
+  originalSizeBytes Int    @map("original_size_bytes")
+
+  // Object storage keys: batches/{batchId}/{kind}/{imageId}.{ext}
+  // originalKey is null when the file was refused synchronously (bad format / too small)
+  // and therefore never written to storage.
+  originalKey  String? @unique @map("original_key") @db.VarChar(255)
+  processedKey String? @unique @map("processed_key") @db.VarChar(255)
+  thumbnailKey String? @unique @map("thumbnail_key") @db.VarChar(255)
+
+  // Extracted metadata (populated by the worker)
+  format    String? @db.VarChar(10)
+  width     Int?
+  height    Int?
+  /// 64-bit DCT perceptual hash, stored signed; compared with bit_count(a # b)
+  phash     BigInt?
+  /// Variance of the Laplacian; higher is sharper
+  blurScore Float?  @map("blur_score")
+  faceCount Int?    @map("face_count")
+  /// Bounding box + score of the largest detected face
+  faceBox   Json?   @map("face_box")
+
+  // Outcome
+  rejectionReason RejectionReason? @map("rejection_reason")
+  rejectionDetail String?          @map("rejection_detail") @db.VarChar(500)
+  /// Per-validator audit trail: [{ name, passed, value, threshold, durationMs }]
+  checks          Json?
+  attempts        Int              @default(0)
+  errorMessage    String?          @map("error_message") @db.VarChar(1000)
+
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  processedAt DateTime? @map("processed_at") @db.Timestamptz(3)
+
+  @@index([batchId, status])
+  @@index([batchId, phash])
+  @@index([status, createdAt])
+  @@index([batchId, createdAt, id])
+  @@map("images")
+}
